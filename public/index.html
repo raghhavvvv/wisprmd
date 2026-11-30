@@ -3,17 +3,24 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>WisprMD</title>
+    <meta name="theme-color" content="#f3f4f1" />
+    <title>WisprMD — voice-first prescriptions</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="desk">
-      <header class="mast">
-        <p class="eyebrow">Clinic voice notes</p>
-        <h1>WisprMD</h1>
-        <p class="lede">Speak the checkup. The patient gets a plain-language parchi and can ask about it out loud.</p>
+    <div class="shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="WisprMD home">
+          <span class="brand-mark" aria-hidden="true">W</span>
+          <span class="brand-name">WisprMD</span>
+        </a>
+        <nav id="tabs" class="tabs" aria-label="Workspace" role="tablist"></nav>
+        <div id="status" class="status-wrap"></div>
       </header>
-      <main class="phone" id="app" aria-live="polite"></main>
+      <main id="app" aria-live="polite"></main>
     </div>
     <script src="/app.js"></script>
   </body>

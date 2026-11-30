@@ -173,7 +173,7 @@ function recorderMime() {
 
 function openAudioContext() {
   if (!audioContext || audioContext.state === "closed") audioContext = new AudioContext();
-  audioContext.resume();
+  audioContext.resume().catch(() => {});
 }
 
 async function startMeter() {
@@ -329,7 +329,7 @@ async function toggleRecord() {
       render();
     } finally {
       stopMeter();
-      audioContext?.close();
+      audioContext?.close().catch(() => {});
       audioContext = null;
       busy = false;
     }
@@ -343,16 +343,39 @@ async function toggleRecord() {
   startRecording();
 }
 
-function keyChips() {
+function statusLine() {
   const keys = state.keys || {};
-  const chips = [
-    ["LLM", keys.llm],
-    ["WhatsApp", keys.whatsapp],
-    ["Sarvam", keys.sarvam],
-  ].map(([name, on]) => el("span", { class: on ? "key on" : "key" }, [on ? `${name} key is set` : `${name} key not set`]));
-  const speechReady = state.speech === "ready";
-  chips.push(el("span", { class: speechReady ? "key on" : "key" }, [speechReady ? "Sarvam speech ready" : "Sarvam speech needs a key"]));
-  return el("div", { class: "keys" }, chips);
+  const items = [
+    ["Speech", state.speech === "ready"],
+    ["WhatsApp", !!keys.whatsapp],
+    ["LLM", !!keys.llm],
+  ];
+  return el("ul", { class: "status" }, items.map(([name, on]) => el("li", { class: on ? "on" : "" }, [
+    el("i", { "aria-hidden": "true" }),
+    `${name} ${on ? "on" : "off"}`,
+  ])));
+}
+
+function newVisitButton() {
+  return el("button", {
+    class: "text-btn",
+    type: "button",
+    onclick: resetVisit,
+  }, ["New visit"]);
+}
+
+async function resetVisit() {
+  recording = false;
+  stopMeter();
+  window.speechSynthesis?.cancel();
+  voiceAudio?.pause();
+  voiceAudio = null;
+  answer = null;
+  heard = "";
+  notice = "";
+  await post("/api/reset");
+  tab = "doctor";
+  render();
 }
 
 function visitFields() {
@@ -412,23 +435,28 @@ function medicineCard(medicine) {
     type: "button",
     onclick: () => choose(medicine.key, option.id),
   }, [option.name]));
-  const bits = [
-    medicine.strength?.text,
-    medicine.frequency?.en,
-    medicine.food?.en || medicine.time?.en,
-    medicine.duration?.en,
-  ].filter(Boolean);
+  const needsDuration = !medicine.duration && medicine.frequency?.code !== "sos";
+  const facts = [
+    ["Dose", medicine.strength?.text, !medicine.strength],
+    ["Timing", medicine.frequency?.en || medicine.time?.en, !medicine.frequency && !medicine.time],
+    ["Food", medicine.food?.en, false],
+    ["Course", medicine.duration?.en || (medicine.frequency?.code === "sos" ? "as needed" : null), needsDuration],
+  ];
   return el("article", { class: warn ? "card warn" : "card" }, [
     el("div", { class: "card-head" }, [
       medicine.color ? el("span", { class: `swatch ${medicine.color.code}` }) : null,
       el("h3", {}, [medicine.ambiguous ? `“${medicine.spoken}” — ${medicine.options.map((option) => option.name).join(" or ")}?` : medicine.name]),
+      warn ? el("span", { class: "tag" }, ["Needs review"]) : null,
     ]),
     !medicine.ambiguous && medicine.spoken && medicine.spoken !== medicine.name.toLowerCase()
       ? el("p", {}, [`Heard as ${medicine.spoken}`])
       : null,
-    bits.length ? el("p", {}, [bits.join(" · ")]) : null,
+    medicine.ambiguous ? null : el("dl", { class: "facts" }, facts.map(([label, value, gap]) => el("div", {}, [
+      el("dt", {}, [label]),
+      el("dd", { class: gap ? "gap" : null }, [value || (gap ? "Not heard" : "—")]),
+    ]))),
     medicine.color ? el("p", {}, [`${medicine.color.hi} goli`]) : null,
-    ...missing.map((item) => el("span", { class: "missing" }, [item])),
+    missing.length ? el("span", { class: "missing" }, [missing.join(" · ")]) : null,
     choices.length ? el("div", { class: "choice" }, choices) : null,
     taps.length ? el("div", { class: "tap-row" }, taps) : null,
   ]);
@@ -453,8 +481,8 @@ function doctorPanel() {
   const draft = state.prescription;
   const blocked = state.blockers || [];
   const last = state.messages.at(-1);
+  const blank = !draft && !recording && !sent;
   return el("section", {}, [
-    visitFields(),
     el("div", { class: "record-wrap" }, [
       el("button", {
         class: recording ? "record live" : "record",
@@ -466,21 +494,11 @@ function doctorPanel() {
     ]),
     el("div", { class: "meter", id: "meter" }, [el("span")]),
     el("p", { class: "heard", id: "heard" }, []),
-    el("div", { class: "samples" }, SAMPLES.map((sample) => el("button", {
-      class: "sample",
-      type: "button",
-      onclick: async () => {
-        recording = false;
-        stopMeter();
-        heard = sample.text;
-        interim = "";
-        const data = await post("/api/parse", { transcript: sample.text });
-        notice = data.prompt || "";
-        speakResult(data);
-        render();
-      },
-    }, [sample.label]))),
     notice ? el("p", { class: "prompt" }, [notice]) : null,
+    blank ? el("div", { class: "empty" }, [
+      el("strong", {}, ["No prescription yet"]),
+      el("p", {}, ["Tap Boliye and speak the visit, or run a sample visit from the left."]),
+    ]) : null,
     state.visit.language === "mr" || state.visit.language === "ta"
       ? el("p", { class: "fine" }, [
           state.keys?.sarvam
@@ -488,7 +506,7 @@ function doctorPanel() {
             : "Sarvam key not set. Answers stay in Hindi.",
         ])
       : null,
-    draft?.readback || state.readback ? el("div", { class: "readback" }, [state.readback]) : null,
+    state.readback ? el("div", { class: "readback" }, [state.readback]) : null,
     ...(draft?.medicines || []).map(medicineCard),
     draft && !sent ? el("button", {
       class: "approve",
@@ -521,20 +539,18 @@ function patientPanel() {
   if (!message) {
     return el("section", {}, [
       el("div", { class: "empty" }, [
-        el("strong", {}, ["Ramesh ki parchi"]),
-        el("p", {}, ["Doctor abhi approve nahi kiya. Wapas jaakar Boliye, phir Approve and send."]),
+        el("strong", {}, ["Parchi not sent yet"]),
+        el("p", {}, ["The doctor has not approved this visit. Go back to Doctor, finish the cards, then Approve and send."]),
       ]),
     ]);
   }
   return el("section", {}, [
-    el("p", { class: "eyebrow" }, ["Patient phone"]),
-    el("h2", {}, [`${message.patientName.split(" ")[0]} ki parchi`]),
     message.diagnosis ? el("p", { class: "hint" }, [message.diagnosis.hi || message.diagnosis.en]) : null,
     el("div", { class: "voice" }, [
       el("span", {}, ["Voice note"]),
       el("button", { type: "button", onclick: () => speak(message.voiceText, "hi-IN") }, ["Sunaiye"]),
     ]),
-    el("p", {}, [message.voiceText]),
+    el("p", { class: "voice-text" }, [message.voiceText]),
     ...message.medicines.map((medicine) => el("div", { class: "patient-med" }, [
       el("span", { class: `swatch ${medicine.color?.code || "white"}` }),
       el("div", {}, [
@@ -553,13 +569,9 @@ function patientPanel() {
         type: "button",
         onclick: toggleRecord,
       }, [recording ? "Ruko" : "Poochiye"]),
+      el("p", { class: "hint" }, ["Ask about any medicine. Answers stay inside the approved parchi."]),
     ]),
     el("p", { class: "heard", id: "heard" }, []),
-    el("div", { class: "samples" }, QUESTIONS.map((question) => el("button", {
-      class: "sample",
-      type: "button",
-      onclick: () => ask(question),
-    }, [question]))),
     answer ? el("div", { class: answer.kind === "emergency" ? "answer emergency" : "answer" }, [answer.text]) : null,
     answer?.note ? el("p", { class: "fine" }, [answer.note]) : null,
   ]);
@@ -573,39 +585,80 @@ async function ask(question) {
   render();
 }
 
-function render() {
-  const recordingNow = recording;
-  app.replaceChildren(
-    el("div", { class: "phone-top" }, [
-      el("div", { class: "mark" }, ["WisprMD"]),
-      el("button", {
-        class: "ghost",
-        type: "button",
-        onclick: async () => {
-          recording = false;
-          stopMeter();
-          window.speechSynthesis?.cancel();
-          voiceAudio?.pause();
-          voiceAudio = null;
-          answer = null;
-          heard = "";
-          notice = "";
-          await post("/api/reset");
-          tab = "doctor";
-          render();
-        },
-      }, ["New visit"]),
-    ]),
-    el("div", { class: "tabs", role: "tablist" }, [
-      el("button", { class: tab === "doctor" ? "tab on" : "tab", type: "button", onclick: () => { tab = "doctor"; render(); } }, ["Doctor"]),
-      el("button", { class: tab === "patient" ? "tab on" : "tab", type: "button", onclick: () => { tab = "patient"; render(); } }, ["Patient"]),
-    ]),
-    keyChips(),
-    tab === "doctor" ? doctorPanel() : patientPanel(),
+function runSample(sample) {
+  return async () => {
+    recording = false;
+    stopMeter();
+    heard = sample.text;
+    interim = "";
+    const data = await post("/api/parse", { transcript: sample.text });
+    notice = data.prompt || "";
+    speakResult(data);
+    render();
+  };
+}
+
+function rail() {
+  const doctor = tab === "doctor";
+  const message = state.messages.at(-1);
+  const items = doctor
+    ? SAMPLES.map((sample) => el("button", { class: "sample", type: "button", onclick: runSample(sample) }, [sample.label]))
+    : message
+      ? QUESTIONS.map((question) => el("button", { class: "sample", type: "button", onclick: () => ask(question) }, [question]))
+      : [];
+  return el("aside", { class: "rail" }, [
+    el("p", { class: "kicker" }, [doctor ? "This visit" : "Patient phone"]),
+    el("h2", {}, [doctor ? "Visit details" : "Ask the parchi"]),
+    el("p", { class: "lede" }, [doctor
+      ? "Speak the checkup. WisprMD turns it into medicine cards and a Hindi voice note."
+      : "Answers come only from the approved parchi. Tap a question or speak your own."]),
+    doctor ? visitFields() : null,
+    items.length
+      ? el("div", { class: "rail-block" }, [
+          el("p", { class: "kicker" }, [doctor ? "Sample visits" : "Suggested questions"]),
+          el("div", { class: "samples" }, items),
+        ])
+      : null,
     el("p", { class: "fine" }, ["Audio is not stored. Parsing stays on this machine."]),
-  );
+  ]);
+}
+
+function stage() {
+  const doctor = tab === "doctor";
+  const message = state.messages.at(-1);
+  const title = doctor
+    ? "Speak the prescription"
+    : message
+      ? `${message.patientName.split(" ")[0]} ki parchi`
+      : "Patient parchi";
+  return el("section", { class: "stage" }, [
+    el("header", { class: "stage-head" }, [
+      el("div", {}, [
+        el("p", { class: "kicker" }, [doctor ? "Consultation" : "Patient phone"]),
+        el("h2", {}, [title]),
+      ]),
+      newVisitButton(),
+    ]),
+    doctor ? doctorPanel() : patientPanel(),
+  ]);
+}
+
+function tabButton(id, label) {
+  const on = tab === id;
+  return el("button", {
+    class: on ? "tab on" : "tab",
+    type: "button",
+    role: "tab",
+    "aria-selected": on ? "true" : "false",
+    onclick: () => { tab = id; render(); },
+  }, [label]);
+}
+
+function render() {
+  document.querySelector("#tabs").replaceChildren(tabButton("doctor", "Doctor"), tabButton("patient", "Patient"));
+  document.querySelector("#status").replaceChildren(statusLine());
+  app.replaceChildren(el("div", { class: "workspace" }, [rail(), stage()]));
   paintHeard();
-  if (recordingNow) recording = true;
 }
 
 async function boot() {
